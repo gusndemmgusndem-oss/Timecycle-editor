@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Timecycle Lab</string>
+    <string name="app_subtitle">GTA V Timecycle Editor</string>
+    <string name="tab_studio">Studio</string>
+    <string name="tab_colors">Warna</string>
+    <string name="tab_parameters">Parameter</string>
+    <string name="tab_workspace">File &amp; CI</string>
+    <string name="cd_play_cycle">Putar atau jeda siklus waktu</string>
+    <string name="cd_undo">Urungkan perubahan</string>
+    <string name="cd_redo">Ulangi perubahan</string>
+    <string name="cd_compare">Bandingkan dengan nilai asli</string>
+    <string name="cd_fullscreen">Perbesar atau perkecil preview</string>
+    <string name="cd_open_xml">Buka file XML dari penyimpanan</string>
+    <string name="cd_export_xml">Ekspor XML hasil edit</string>
+    <string name="cd_backup_xml">Ekspor cadangan XML asli</string>
+    <string name="cd_reset_param">Kembalikan ke nilai awal</string>
+    <string name="cd_color_swatch">Pilih warna RGB</string>
+    <string name="cd_batch_edit">Edit banyak parameter sekaligus</string>
+    <string name="cd_clear_search">Hapus pencarian</string>
+</resources>
+

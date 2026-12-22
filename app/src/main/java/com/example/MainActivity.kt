@@ -1,0 +1,577 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.TimecycleTemplates
+import com.example.ui.StudioTab
+import com.example.ui.TimecycleUiState
+import com.example.ui.TimecycleViewModel
+import com.example.ui.components.BatchEditSheet
+import com.example.ui.components.GtaPreviewCanvas
+import com.example.ui.components.ParameterEditSheet
+import com.example.ui.components.RgbColorPickerSheet
+import com.example.ui.components.TimeSlotScrubber
+import com.example.ui.screens.ColorsScreen
+import com.example.ui.screens.ParametersScreen
+import com.example.ui.screens.StudioScreen
+import com.example.ui.screens.WorkspaceScreen
+import com.example.ui.theme.GunmetalCard
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.SunsetAmber
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TimecycleLabTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: TimecycleViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(ObsidianBg.toArgb()),
+            navigationBarStyle = SystemBarStyle.dark(SlateSurface.toArgb()),
+        )
+        setContent {
+            TimecycleLabTheme {
+                TimecycleLabApp(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+fun TimecycleLabApp(viewModel: TimecycleViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+
+    val openDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.openXmlFromUri(uri)
+        }
+    }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/xml"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.writePendingExport(uri)
+        } else {
+            viewModel.clearPendingExport()
+        }
+    }
+
+    LaunchedEffect(state.pendingExportBytes) {
+        if (state.pendingExportBytes != null) {
+            createDocLauncher.launch(state.pendingExportFilename)
+        }
+    }
+
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearStatus()
+    }
+
+    // Back button behavior for non-home tabs & expanded preview
+    BackHandler(enabled = state.isPreviewExpanded) {
+        viewModel.togglePreviewExpanded()
+    }
+    BackHandler(enabled = !state.isPreviewExpanded && state.selectedTab != StudioTab.STUDIO) {
+        viewModel.selectTab(StudioTab.STUDIO)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg),
+    ) {
+        val isExpandedWidth = maxWidth >= 720.dp
+
+        if (isExpandedWidth) {
+            // Canonical Tablet / Foldable Layout: NavigationRail + Split Studio Pane
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                NavigationRail(
+                    containerColor = SlateSurface,
+                    header = {
+                        IconButton(
+                            onClick = { viewModel.undo() },
+                            enabled = state.canUndo,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = stringResource(R.string.cd_undo),
+                                tint = if (state.canUndo) SunsetAmber else TextSecondary.copy(alpha = 0.35f),
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.redo() },
+                            enabled = state.canRedo,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Redo,
+                                contentDescription = stringResource(R.string.cd_redo),
+                                tint = if (state.canRedo) SunsetAmber else TextSecondary.copy(alpha = 0.35f),
+                            )
+                        }
+                    },
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    StudioTab.entries.forEach { tab ->
+                        val selected = state.selectedTab == tab
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { viewModel.selectTab(tab) },
+                            icon = { TabIcon(tab, selected) },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = ObsidianBg,
+                                selectedTextColor = SunsetAmber,
+                                indicatorColor = SunsetAmber,
+                                unselectedIconColor = TextSecondary,
+                                unselectedTextColor = TextSecondary,
+                            ),
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    StudioTopBar(
+                        state = state,
+                        onUndo = { viewModel.undo() },
+                        onRedo = { viewModel.redo() },
+                    )
+                    TabContent(
+                        state = state,
+                        viewModel = viewModel,
+                        onOpenXml = { openDocLauncher.launch(arrayOf("*/*")) },
+                        onRequestRestore = { showRestoreConfirm = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Persistent Live Preview Pane on wide screens
+                Column(
+                    modifier = Modifier
+                        .width(380.dp)
+                        .fillMaxHeight()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    state.previewScene?.let { scene ->
+                        GtaPreviewCanvas(
+                            scene = scene,
+                            originalScene = state.originalPreviewScene,
+                            compareOriginal = state.compareOriginal,
+                            isExpanded = state.isPreviewExpanded,
+                            activeLabel = activeSceneBadge(state),
+                            height = 280.dp,
+                            onHourScrub = viewModel::setPreviewHour,
+                            onToggleCompare = viewModel::toggleCompareOriginal,
+                            onToggleExpand = viewModel::togglePreviewExpanded,
+                        )
+                    }
+                    TimeSlotScrubber(
+                        activeSlotIndex = state.activeSlotIndex,
+                        isPlaying = state.isPlayingCycle,
+                        onSelectSlot = viewModel::selectSlot,
+                        onTogglePlay = viewModel::togglePlayCycle,
+                    )
+                }
+            }
+        } else {
+            // Compact Phone Layout
+            Scaffold(
+                containerColor = ObsidianBg,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    StudioTopBar(
+                        state = state,
+                        onUndo = { viewModel.undo() },
+                        onRedo = { viewModel.redo() },
+                    )
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = SlateSurface) {
+                        StudioTab.entries.forEach { tab ->
+                            val selected = state.selectedTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = { TabIcon(tab, selected) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = ObsidianBg,
+                                    selectedTextColor = SunsetAmber,
+                                    indicatorColor = SunsetAmber,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                ),
+                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                            )
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    // Live GTA V Preview stays accessible on Studio, Colors, and Parameters tabs
+                    val showPreview = state.selectedTab != StudioTab.WORKSPACE
+                    if (showPreview && state.previewScene != null) {
+                        val previewHeight = when {
+                            state.isPreviewExpanded -> 320.dp
+                            state.selectedTab == StudioTab.STUDIO -> 218.dp
+                            else -> 132.dp
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 6.dp, bottom = 6.dp)
+                                .animateContentSize(animationSpec = spring()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            GtaPreviewCanvas(
+                                scene = state.previewScene!!,
+                                originalScene = state.originalPreviewScene,
+                                compareOriginal = state.compareOriginal,
+                                isExpanded = state.isPreviewExpanded,
+                                activeLabel = activeSceneBadge(state),
+                                height = previewHeight,
+                                onHourScrub = viewModel::setPreviewHour,
+                                onToggleCompare = viewModel::toggleCompareOriginal,
+                                onToggleExpand = viewModel::togglePreviewExpanded,
+                            )
+                            TimeSlotScrubber(
+                                activeSlotIndex = state.activeSlotIndex,
+                                isPlaying = state.isPlayingCycle,
+                                onSelectSlot = viewModel::selectSlot,
+                                onTogglePlay = viewModel::togglePlayCycle,
+                            )
+                        }
+                    }
+
+                    TabContent(
+                        state = state,
+                        viewModel = viewModel,
+                        onOpenXml = { openDocLauncher.launch(arrayOf("*/*")) },
+                        onRequestRestore = { showRestoreConfirm = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Loading overlay
+        if (state.isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBg.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(color = GunmetalCard, shape = MaterialTheme.shapes.large) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = SunsetAmber)
+                        Text("Memproses XML…", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    }
+                }
+            }
+        }
+    }
+
+    // Active Modals & Sheets
+    state.editingColorGroup?.let { cg ->
+        RgbColorPickerSheet(
+            colorGroup = cg,
+            activeSlotIndex = state.activeSlotIndex,
+            useByteRgbMode = state.useByteRgbMode,
+            onToggleUnitMode = viewModel::toggleColorUnitMode,
+            onApply = { r, g, b, slots ->
+                viewModel.applyColorPick(cg, r, g, b, slots)
+            },
+            onDismiss = viewModel::closeColorPicker,
+        )
+    }
+
+    state.editingParameter?.let { param ->
+        ParameterEditSheet(
+            parameter = param,
+            activeSlotIndex = state.activeSlotIndex,
+            onApply = { newRaw -> viewModel.applyParameterRaw(param.id, newRaw) },
+            onDismiss = viewModel::closeParameterEditor,
+        )
+    }
+
+    if (state.isBatchSheetOpen) {
+        BatchEditSheet(
+            selectedCount = state.selectedParamIds.size,
+            filteredCount = state.filteredParameters.size,
+            activeGroupLabel = state.selectedGroup,
+            activeSlotIndex = state.activeSlotIndex,
+            onExecute = { scope, slots, op, num, tint ->
+                viewModel.executeBatchEdit(scope, slots, op, num, tint)
+            },
+            onDismiss = viewModel::closeBatchSheet,
+        )
+    }
+
+    state.errorMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = viewModel::clearError,
+            containerColor = GunmetalCard,
+            title = { Text("Terjadi Kesalahan", color = TextPrimary) },
+            text = { Text(msg, color = TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = viewModel::clearError) {
+                    Text("OK", color = SunsetAmber)
+                }
+            },
+        )
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            containerColor = GunmetalCard,
+            title = { Text("Pulihkan Nilai Awal?", color = TextPrimary) },
+            text = {
+                Text(
+                    "Semua perubahan (${state.modifiedCount} parameter) akan dikembalikan ke isi file XML semula.",
+                    color = TextSecondary,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("Batal", color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestoreConfirm = false
+                        viewModel.restoreOriginal()
+                    },
+                ) {
+                    Text("Pulihkan", color = SunsetAmber)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StudioTopBar(
+    state: TimecycleUiState,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Timecycle Lab",
+                style = MaterialTheme.typography.headlineSmall,
+                color = TextPrimary,
+                maxLines = 1,
+            )
+            Text(
+                text = "${state.filename} • ${state.totalCount} param",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onUndo,
+                enabled = state.canUndo,
+                modifier = Modifier.testTag("topbar_undo_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = stringResource(R.string.cd_undo),
+                    tint = if (state.canUndo) SunsetAmber else TextSecondary.copy(alpha = 0.35f),
+                )
+            }
+            IconButton(
+                onClick = onRedo,
+                enabled = state.canRedo,
+                modifier = Modifier.testTag("topbar_redo_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = stringResource(R.string.cd_redo),
+                    tint = if (state.canRedo) SunsetAmber else TextSecondary.copy(alpha = 0.35f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabContent(
+    state: TimecycleUiState,
+    viewModel: TimecycleViewModel,
+    onOpenXml: () -> Unit,
+    onRequestRestore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (state.selectedTab) {
+        StudioTab.STUDIO -> StudioScreen(
+            state = state,
+            onSelectTemplate = viewModel::loadTemplate,
+            onOpenColorKeyword = viewModel::openColorPickerByKeyword,
+            onUpdateScalar = viewModel::updateScalarByKeyword,
+            onOpenBatchEdit = viewModel::openBatchSheet,
+            modifier = modifier,
+        )
+        StudioTab.COLORS -> ColorsScreen(
+            state = state,
+            onSelectCategory = viewModel::selectCategory,
+            onOpenColorPicker = viewModel::openColorPicker,
+            onToggleSelectColorGroup = viewModel::selectColorGroupParams,
+            onToggleUnitMode = viewModel::toggleColorUnitMode,
+            onOpenBatchEdit = viewModel::openBatchSheet,
+            modifier = modifier,
+        )
+        StudioTab.PARAMETERS -> ParametersScreen(
+            state = state,
+            onSearchChange = viewModel::setSearchQuery,
+            onSelectCategory = viewModel::selectCategory,
+            onToggleOnlyModified = { viewModel.setOnlyModified(!state.onlyModified) },
+            onToggleSelectParam = viewModel::toggleParamSelection,
+            onSelectAllFiltered = viewModel::selectAllFiltered,
+            onClearSelection = viewModel::clearSelection,
+            onEditParameter = viewModel::openParameterEditor,
+            onOpenBatchSheet = viewModel::openBatchSheet,
+            modifier = modifier,
+        )
+        StudioTab.WORKSPACE -> WorkspaceScreen(
+            state = state,
+            onOpenXml = onOpenXml,
+            onExportXml = { viewModel.prepareExport(backupOriginal = false) },
+            onBackupXml = { viewModel.prepareExport(backupOriginal = true) },
+            onRestoreOriginal = onRequestRestore,
+            onToggleUnitMode = viewModel::toggleColorUnitMode,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun TabIcon(tab: StudioTab, selected: Boolean) {
+    val icon = when (tab) {
+        StudioTab.STUDIO -> if (selected) Icons.Filled.Palette else Icons.Outlined.Palette
+        StudioTab.COLORS -> if (selected) Icons.Filled.ColorLens else Icons.Outlined.ColorLens
+        StudioTab.PARAMETERS -> if (selected) Icons.Filled.List else Icons.Outlined.List
+        StudioTab.WORKSPACE -> if (selected) Icons.Filled.FolderOpen else Icons.Outlined.FolderOpen
+    }
+    Icon(imageVector = icon, contentDescription = tab.label, modifier = Modifier.size(22.dp))
+}
+
+private fun activeSceneBadge(state: TimecycleUiState): String {
+    return if (state.isTemplate) {
+        TimecycleTemplates.all.find { it.id == state.activeTemplateId }?.title ?: "TEMPLATE"
+    } else {
+        state.filename.substringBeforeLast('.').take(12).uppercase()
+    }
+}
