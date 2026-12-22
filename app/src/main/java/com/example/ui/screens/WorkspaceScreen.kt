@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,9 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
@@ -42,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.AutoSaveStatus
 import com.example.ui.TimecycleUiState
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.ElevatedControl
@@ -58,10 +58,14 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun WorkspaceScreen(
     state: TimecycleUiState,
-    onOpenXml: () -> Unit,
+    onOpenFile: () -> Unit,
+    onOpenRpfBrowser: () -> Unit,
+    onSaveDirectNow: () -> Unit,
     onExportXml: () -> Unit,
-    onBackupXml: () -> Unit,
+    onExportRpf: () -> Unit,
+    onBackupOriginal: () -> Unit,
     onRestoreOriginal: () -> Unit,
+    onToggleAutoSave: () -> Unit,
     onToggleUnitMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -72,12 +76,15 @@ fun WorkspaceScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Active File Card + SAF Actions
+        // Active File / RPF7 Archive Card
         item(key = "file_card") {
             Surface(
                 color = GunmetalCard,
                 shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.8f)),
+                border = BorderStroke(
+                    1.dp,
+                    if (state.isRpfOpen) PacificCyan.copy(alpha = 0.6f) else HairlineBorder.copy(alpha = 0.8f),
+                ),
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -97,19 +104,37 @@ fun WorkspaceScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "<${state.rootTagName}> • ${state.totalCount} parameter • ${state.colorGroups.size} grup RGB",
+                                text = if (state.isRpfOpen) {
+                                    "RPF: ${state.rpfArchiveName} • ${state.rpfEntries.size} file"
+                                } else {
+                                    "<${state.rootTagName}> • ${state.totalCount} parameter • ${state.colorGroups.size} grup RGB"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Surface(
-                            color = if (state.isTemplate) PacificCyan.copy(alpha = 0.16f) else EmeraldLive.copy(alpha = 0.16f),
+                            color = when {
+                                state.isRpfOpen -> PacificCyan.copy(alpha = 0.16f)
+                                state.isTemplate -> SunsetAmber.copy(alpha = 0.16f)
+                                else -> EmeraldLive.copy(alpha = 0.16f)
+                            },
                             shape = RoundedCornerShape(8.dp),
                         ) {
                             Text(
-                                text = if (state.isTemplate) "TEMPLATE" else "XML ASLI",
+                                text = when {
+                                    state.isRpfOpen -> "RPF7 OPEN"
+                                    state.isTemplate -> "PRESET"
+                                    else -> "XML ASLI"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (state.isTemplate) PacificCyan else EmeraldLive,
+                                color = when {
+                                    state.isRpfOpen -> PacificCyan
+                                    state.isTemplate -> SunsetAmber
+                                    else -> EmeraldLive
+                                },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
@@ -120,20 +145,55 @@ fun WorkspaceScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
-                            onClick = onOpenXml,
+                            onClick = onOpenFile,
                             colors = ButtonDefaults.buttonColors(containerColor = SunsetAmber, contentColor = ObsidianBg),
                             modifier = Modifier.weight(1f).testTag("open_xml_button"),
                         ) {
                             Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(" Buka XML")
+                            Text(" Buka XML / RPF")
                         }
-                        Button(
-                            onClick = onExportXml,
-                            colors = ButtonDefaults.buttonColors(containerColor = PacificCyan, contentColor = ObsidianBg),
-                            modifier = Modifier.weight(1f).testTag("export_xml_button"),
+                        if (state.isRpfOpen) {
+                            Button(
+                                onClick = onOpenRpfBrowser,
+                                colors = ButtonDefaults.buttonColors(containerColor = PacificCyan, contentColor = ObsidianBg),
+                                modifier = Modifier.weight(1f).testTag("browse_rpf_button"),
+                            ) {
+                                Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text(" Isi RPF")
+                            }
+                        } else {
+                            Button(
+                                onClick = onExportXml,
+                                colors = ButtonDefaults.buttonColors(containerColor = PacificCyan, contentColor = ObsidianBg),
+                                modifier = Modifier.weight(1f).testTag("export_xml_button"),
+                            ) {
+                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text(" Ekspor XML")
+                            }
+                        }
+                    }
+
+                    if (state.hasWritableSourceUri) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(" Ekspor")
+                            Button(
+                                onClick = onSaveDirectNow,
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = ObsidianBg),
+                                modifier = Modifier.weight(1f).testTag("save_direct_button"),
+                            ) {
+                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(if (state.isRpfOpen) " Simpan ke RPF" else " Simpan Langsung")
+                            }
+                            if (state.isRpfOpen) {
+                                OutlinedButton(
+                                    onClick = onExportRpf,
+                                    modifier = Modifier.weight(1f).testTag("export_rpf_button"),
+                                ) {
+                                    Text("Salin RPF Baru")
+                                }
+                            }
                         }
                     }
 
@@ -142,11 +202,11 @@ fun WorkspaceScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
-                            onClick = onBackupXml,
+                            onClick = onBackupOriginal,
                             modifier = Modifier.weight(1f).testTag("backup_xml_button"),
                         ) {
                             Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(" Backup Asli")
+                            Text(if (state.isRpfOpen) " Backup RPF" else " Backup Asli")
                         }
                         OutlinedButton(
                             onClick = onRestoreOriginal,
@@ -156,6 +216,83 @@ fun WorkspaceScreen(
                             Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(" Pulihkan")
                         }
+                    }
+                }
+            }
+        }
+
+        // Auto-Save & Editor Preferences Card
+        item(key = "settings_card") {
+            Surface(
+                color = GunmetalCard,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.8f)),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, tint = PacificCyan, modifier = Modifier.size(18.dp))
+                        Text("Auto-Save & Preferensi", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Save Langsung ke File / RPF", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            val statusText = when (state.autoSaveStatus) {
+                                AutoSaveStatus.SAVED -> "Tersimpan otomatis ${state.lastSavedTimeLabel.orEmpty()}"
+                                AutoSaveStatus.SAVING -> "Menyimpan perubahan…"
+                                AutoSaveStatus.ERROR -> "Gagal menulis langsung — gunakan Ekspor"
+                                AutoSaveStatus.DISABLED -> "Mati (simpan manual)"
+                                AutoSaveStatus.IDLE -> if (state.hasWritableSourceUri) "Aktif • debounce 0.6 dtk" else "Buka XML/RPF dari penyimpanan untuk aktif"
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when (state.autoSaveStatus) {
+                                    AutoSaveStatus.SAVED -> EmeraldLive
+                                    AutoSaveStatus.SAVING -> SunsetAmber
+                                    AutoSaveStatus.ERROR -> CoralAlert
+                                    else -> TextSecondary
+                                },
+                            )
+                        }
+                        Switch(
+                            checked = state.autoSaveEnabled,
+                            onCheckedChange = { onToggleAutoSave() },
+                            modifier = Modifier.testTag("autosave_switch"),
+                        )
+                    }
+
+                    if (state.hasAutoBackup) {
+                        Text(
+                            text = "Cadangan otomatis file asli tersimpan aman sebelum penimpaan pertama.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldLive,
+                        )
+                    }
+
+                    HorizontalDivider(color = HairlineBorder.copy(alpha = 0.5f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Format RGB 0–255", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            Text(
+                                text = "Matikan untuk menampilkan nilai desimal 0.00–1.00 (HDR)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = state.useByteRgbMode,
+                            onCheckedChange = { onToggleUnitMode() },
+                        )
                     }
                 }
             }
@@ -236,40 +373,6 @@ fun WorkspaceScreen(
             }
         }
 
-        // Settings Card
-        item(key = "settings_card") {
-            Surface(
-                color = GunmetalCard,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.8f)),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Settings, contentDescription = null, tint = PacificCyan, modifier = Modifier.size(18.dp))
-                        Text("Preferensi Editor", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Format RGB 0–255", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                            Text(
-                                text = "Matikan untuk menampilkan nilai desimal 0.00–1.00 (HDR)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                            )
-                        }
-                        Switch(
-                            checked = state.useByteRgbMode,
-                            onCheckedChange = { onToggleUnitMode() },
-                        )
-                    }
-                }
-            }
-        }
-
         // GitHub CI/CD Workflow Summary Card
         item(key = "github_cicd_card") {
             Surface(
@@ -299,27 +402,6 @@ fun WorkspaceScreen(
                     PipelineRow("CI Build & Test", ".github/workflows/android-ci.yml", "JDK 21 • SDK 37")
                     PipelineRow("Release & Deploy", ".github/workflows/android-release.yml", "Tag v* • APK & AAB")
                     PipelineRow("Panduan Setup", "docs/GITHUB_CICD_GUIDE.md", "Secrets & Keystore")
-
-                    Surface(
-                        color = ElevatedControl,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "GitHub Secrets untuk Release Signing:",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SunsetAmber,
-                            )
-                            Text(
-                                text = "KEYSTORE_BASE64\nSTORE_PASSWORD\nKEY_PASSWORD",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                color = TextPrimary,
-                            )
-                        }
-                    }
                 }
             }
         }

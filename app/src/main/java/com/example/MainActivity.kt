@@ -28,11 +28,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.outlined.ColorLens
@@ -64,13 +66,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.AutoSaveStatus
 import com.example.core.TimecycleTemplates
 import com.example.ui.StudioTab
 import com.example.ui.TimecycleUiState
@@ -79,14 +82,18 @@ import com.example.ui.components.BatchEditSheet
 import com.example.ui.components.GtaPreviewCanvas
 import com.example.ui.components.ParameterEditSheet
 import com.example.ui.components.RgbColorPickerSheet
+import com.example.ui.components.RpfBrowserSheet
 import com.example.ui.components.TimeSlotScrubber
 import com.example.ui.screens.ColorsScreen
 import com.example.ui.screens.ParametersScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.WorkspaceScreen
+import com.example.ui.theme.CoralAlert
+import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.GunmetalCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PacificCyan
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SunsetAmber
 import com.example.ui.theme.TextPrimary
@@ -121,12 +128,12 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            viewModel.openXmlFromUri(uri)
+            viewModel.openDocumentFromUri(uri)
         }
     }
 
     val createDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/xml"),
+        contract = ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
         if (uri != null) {
             viewModel.writePendingExport(uri)
@@ -147,7 +154,6 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
         viewModel.clearStatus()
     }
 
-    // Back button behavior for non-home tabs & expanded preview
     BackHandler(enabled = state.isPreviewExpanded) {
         viewModel.togglePreviewExpanded()
     }
@@ -163,7 +169,6 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
         val isExpandedWidth = maxWidth >= 720.dp
 
         if (isExpandedWidth) {
-            // Canonical Tablet / Foldable Layout: NavigationRail + Split Studio Pane
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -172,20 +177,17 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                 NavigationRail(
                     containerColor = SlateSurface,
                     header = {
-                        IconButton(
-                            onClick = { viewModel.undo() },
-                            enabled = state.canUndo,
-                        ) {
+                        IconButton(onClick = { viewModel.openBatchSheet() }) {
+                            Icon(Icons.Filled.Layers, contentDescription = stringResource(R.string.cd_batch_edit), tint = PacificCyan)
+                        }
+                        IconButton(onClick = { viewModel.undo() }, enabled = state.canUndo) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Undo,
                                 contentDescription = stringResource(R.string.cd_undo),
                                 tint = if (state.canUndo) SunsetAmber else TextSecondary.copy(alpha = 0.35f),
                             )
                         }
-                        IconButton(
-                            onClick = { viewModel.redo() },
-                            enabled = state.canRedo,
-                        ) {
+                        IconButton(onClick = { viewModel.redo() }, enabled = state.canRedo) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Redo,
                                 contentDescription = stringResource(R.string.cd_redo),
@@ -216,19 +218,19 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     StudioTopBar(
                         state = state,
+                        onOpenBatch = { viewModel.openBatchSheet() },
                         onUndo = { viewModel.undo() },
                         onRedo = { viewModel.redo() },
                     )
                     TabContent(
                         state = state,
                         viewModel = viewModel,
-                        onOpenXml = { openDocLauncher.launch(arrayOf("*/*")) },
+                        onOpenFile = { openDocLauncher.launch(arrayOf("*/*")) },
                         onRequestRestore = { showRestoreConfirm = true },
                         modifier = Modifier.weight(1f),
                     )
                 }
 
-                // Persistent Live Preview Pane on wide screens
                 Column(
                     modifier = Modifier
                         .width(380.dp)
@@ -258,7 +260,6 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                 }
             }
         } else {
-            // Compact Phone Layout
             Scaffold(
                 containerColor = ObsidianBg,
                 contentWindowInsets = WindowInsets.safeDrawing,
@@ -266,6 +267,7 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                 topBar = {
                     StudioTopBar(
                         state = state,
+                        onOpenBatch = { viewModel.openBatchSheet() },
                         onUndo = { viewModel.undo() },
                         onRedo = { viewModel.redo() },
                     )
@@ -303,7 +305,6 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
-                    // Live GTA V Preview stays accessible on Studio, Colors, and Parameters tabs
                     val showPreview = state.selectedTab != StudioTab.WORKSPACE
                     if (showPreview && state.previewScene != null) {
                         val previewHeight = when {
@@ -342,7 +343,7 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                     TabContent(
                         state = state,
                         viewModel = viewModel,
-                        onOpenXml = { openDocLauncher.launch(arrayOf("*/*")) },
+                        onOpenFile = { openDocLauncher.launch(arrayOf("*/*")) },
                         onRequestRestore = { showRestoreConfirm = true },
                         modifier = Modifier.weight(1f),
                     )
@@ -350,7 +351,6 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
             }
         }
 
-        // Loading overlay
         if (state.isLoading) {
             Box(
                 modifier = Modifier
@@ -365,7 +365,7 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(color = SunsetAmber)
-                        Text("Memproses XML…", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Text("Memproses file…", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                     }
                 }
             }
@@ -397,6 +397,7 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
 
     if (state.isBatchSheetOpen) {
         BatchEditSheet(
+            totalCount = state.totalCount,
             selectedCount = state.selectedParamIds.size,
             filteredCount = state.filteredParameters.size,
             activeGroupLabel = state.selectedGroup,
@@ -404,7 +405,21 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
             onExecute = { scope, slots, op, num, tint ->
                 viewModel.executeBatchEdit(scope, slots, op, num, tint)
             },
+            onExecuteMacro = { macroId ->
+                viewModel.executeBatchMacro(macroId)
+            },
             onDismiss = viewModel::closeBatchSheet,
+        )
+    }
+
+    if (state.isRpfBrowserOpen) {
+        RpfBrowserSheet(
+            archiveName = state.rpfArchiveName,
+            encryptionLabel = state.rpfEncryptionLabel,
+            entries = state.rpfEntries,
+            activeEntryIndex = state.rpfActiveEntryIndex,
+            onSelectEntry = { item -> viewModel.selectRpfEntry(item, closeSheet = true) },
+            onDismiss = viewModel::closeRpfBrowser,
         )
     }
 
@@ -412,7 +427,7 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
         AlertDialog(
             onDismissRequest = viewModel::clearError,
             containerColor = GunmetalCard,
-            title = { Text("Terjadi Kesalahan", color = TextPrimary) },
+            title = { Text("Perhatian", color = TextPrimary) },
             text = { Text(msg, color = TextSecondary) },
             confirmButton = {
                 TextButton(onClick = viewModel::clearError) {
@@ -429,7 +444,7 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
             title = { Text("Pulihkan Nilai Awal?", color = TextPrimary) },
             text = {
                 Text(
-                    "Semua perubahan (${state.modifiedCount} parameter) akan dikembalikan ke isi file XML semula.",
+                    "Semua perubahan (${state.modifiedCount} parameter) akan dikembalikan ke isi file semula.",
                     color = TextSecondary,
                 )
             },
@@ -455,32 +470,66 @@ fun TimecycleLabApp(viewModel: TimecycleViewModel) {
 @Composable
 private fun StudioTopBar(
     state: TimecycleUiState,
+    onOpenBatch: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Timecycle Lab",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                    maxLines = 1,
+                )
+                if (state.hasWritableSourceUri) {
+                    val dotColor = when (state.autoSaveStatus) {
+                        AutoSaveStatus.SAVED -> EmeraldLive
+                        AutoSaveStatus.SAVING -> SunsetAmber
+                        AutoSaveStatus.ERROR -> CoralAlert
+                        else -> TextSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
+            }
             Text(
-                text = "Timecycle Lab",
-                style = MaterialTheme.typography.headlineSmall,
-                color = TextPrimary,
-                maxLines = 1,
-            )
-            Text(
-                text = "${state.filename} • ${state.totalCount} param",
+                text = if (state.isRpfOpen) {
+                    "${state.rpfArchiveName} / ${state.filename}"
+                } else {
+                    "${state.filename} • ${state.totalCount} param"
+                },
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                color = TextSecondary,
+                color = if (state.isRpfOpen) PacificCyan else TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onOpenBatch,
+                modifier = Modifier.testTag("topbar_batch_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Layers,
+                    contentDescription = stringResource(R.string.cd_batch_edit),
+                    tint = PacificCyan,
+                )
+            }
             IconButton(
                 onClick = onUndo,
                 enabled = state.canUndo,
@@ -511,7 +560,7 @@ private fun StudioTopBar(
 private fun TabContent(
     state: TimecycleUiState,
     viewModel: TimecycleViewModel,
-    onOpenXml: () -> Unit,
+    onOpenFile: () -> Unit,
     onRequestRestore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -547,10 +596,14 @@ private fun TabContent(
         )
         StudioTab.WORKSPACE -> WorkspaceScreen(
             state = state,
-            onOpenXml = onOpenXml,
-            onExportXml = { viewModel.prepareExport(backupOriginal = false) },
-            onBackupXml = { viewModel.prepareExport(backupOriginal = true) },
+            onOpenFile = onOpenFile,
+            onOpenRpfBrowser = viewModel::openRpfBrowser,
+            onSaveDirectNow = viewModel::saveDirectNow,
+            onExportXml = { viewModel.prepareExport(backupOriginal = false, exportRpf = false) },
+            onExportRpf = { viewModel.prepareExport(backupOriginal = false, exportRpf = true) },
+            onBackupOriginal = { viewModel.prepareExport(backupOriginal = true) },
             onRestoreOriginal = onRequestRestore,
+            onToggleAutoSave = viewModel::toggleAutoSave,
             onToggleUnitMode = viewModel::toggleColorUnitMode,
             modifier = modifier,
         )
@@ -570,7 +623,9 @@ private fun TabIcon(tab: StudioTab, selected: Boolean) {
 
 private fun activeSceneBadge(state: TimecycleUiState): String {
     return if (state.isTemplate) {
-        TimecycleTemplates.all.find { it.id == state.activeTemplateId }?.title ?: "TEMPLATE"
+        TimecycleTemplates.all.find { it.id == state.activeTemplateId }?.title ?: "PRESET"
+    } else if (state.isRpfOpen) {
+        "RPF • " + state.filename.substringBeforeLast('.').take(8).uppercase()
     } else {
         state.filename.substringBeforeLast('.').take(12).uppercase()
     }

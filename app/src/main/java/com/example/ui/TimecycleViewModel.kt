@@ -1,18 +1,23 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.AutoSaveStatus
 import com.example.core.BatchOpType
 import com.example.core.BatchTargetScope
+import com.example.core.ColorMath
 import com.example.core.DiffEntry
 import com.example.core.GtaTimeSlots
+import com.example.core.ParamEdit
 import com.example.core.ParameterCategory
 import com.example.core.ParameterItem
 import com.example.core.PreviewSceneState
 import com.example.core.RgbColorGroup
+import com.example.core.Rpf7Archive
 import com.example.core.SessionStorage
 import com.example.core.TimecycleTemplate
 import com.example.core.TimecycleTemplates
@@ -28,6 +33,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 enum class StudioTab(val label: String) {
     STUDIO("Studio"),
@@ -40,16 +46,17 @@ data class TimecycleUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
-    val filename: String = "template_extrasunny.xml",
+    val filename: String = "preset_nve_style.xml",
     val isTemplate: Boolean = true,
     val activeTemplateId: String = TimecycleTemplates.defaultTemplate.id,
+    val activeSourceNote: String = TimecycleTemplates.defaultTemplate.sourceNote,
     val rootTagName: String = "timecycle_keyframe_data",
     val selectedTab: StudioTab = StudioTab.STUDIO,
     val previewHour: Float = 19.0f,
-    val activeSlotIndex: Int = 8, // 19:00 Golden Hour default!
+    val activeSlotIndex: Int = 8,
     val isPlayingCycle: Boolean = false,
     val compareOriginal: Boolean = false,
-    val useByteRgbMode: Boolean = true, // true = 0..255, false = 0.00..1.00 / HDR
+    val useByteRgbMode: Boolean = true,
     val isPreviewExpanded: Boolean = false,
     val previewScene: PreviewSceneState? = null,
     val originalPreviewScene: PreviewSceneState? = null,
@@ -73,6 +80,19 @@ data class TimecycleUiState(
     val diffEntries: List<DiffEntry> = emptyList(),
     val pendingExportBytes: ByteArray? = null,
     val pendingExportFilename: String = "edited_timecycle.xml",
+    // RPF7 & Auto-Save State
+    val isRpfOpen: Boolean = false,
+    val rpfArchiveName: String = "",
+    val rpfEncryptionLabel: String = "",
+    val rpfActiveEntryIndex: Int = -1,
+    val rpfActiveEntryPath: String = "",
+    val rpfEntries: List<Rpf7Archive.RpfFileItem> = emptyList(),
+    val isRpfBrowserOpen: Boolean = false,
+    val hasWritableSourceUri: Boolean = false,
+    val autoSaveEnabled: Boolean = true,
+    val autoSaveStatus: AutoSaveStatus = AutoSaveStatus.IDLE,
+    val lastSavedTimeLabel: String? = null,
+    val hasAutoBackup: Boolean = false,
     val dataVersion: Int = 0,
 ) {
     val filteredParameters: List<ParameterItem>
@@ -107,8 +127,13 @@ data class TimecycleUiState(
 class TimecycleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionStorage = SessionStorage(application)
+    private val backupDir = File(application.filesDir, "rpf_backups").apply { mkdirs() }
     private var engine: XmlTimecycleEngine? = null
+    private var activeRpf: Rpf7Archive? = null
+    private var sourceUri: Uri? = null
+    private var hasBackedUpCurrentUri = false
     private var cycleJob: Job? = null
+    private var autoSaveJob: Job? = null
 
     private val _uiState = MutableStateFlow(TimecycleUiState(isLoading = true))
     val uiState: StateFlow<TimecycleUiState> = _uiState.asStateFlow()
@@ -124,6 +149,9 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                     templateId = if (restored.isTemplate) {
                         TimecycleTemplates.all.find { it.filename == restored.filename }?.id ?: ""
                     } else "",
+                    sourceNote = if (restored.isTemplate) {
+                        TimecycleTemplates.all.find { it.filename == restored.filename }?.sourceNote.orEmpty()
+                    } else "File Sesi Terakhir",
                     initialSlot = restored.activeSlot,
                 )
                 if (success) {
@@ -146,7 +174,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                     if (saved != null && saved.currentRaw != orig.currentRaw &&
                         saved.tokens.size == orig.tokens.size
                     ) {
-                        com.example.core.ParamEdit(orig.id, orig.currentRaw, saved.currentRaw)
+                        ParamEdit(orig.id, orig.currentRaw, saved.currentRaw)
                     } else null
                 }
             }.getOrNull().orEmpty()
@@ -171,6 +199,30 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleColorUnitMode() {
         _uiState.update { it.copy(useByteRgbMode = !it.useByteRgbMode) }
+    }
+
+    fun toggleAutoSave() {
+        val next = !_uiState.value.autoSaveEnabled
+        _uiState.update {
+            it.copy(
+                autoSaveEnabled = next,
+                autoSaveStatus = if (next) AutoSaveStatus.IDLE else AutoSaveStatus.DISABLED,
+                statusMessage = if (next) "Auto-Save diaktifkan" else "Auto-Save dimatikan",
+            )
+        }
+        if (next && _uiState.value.modifiedCount > 0 && sourceUri != null) {
+            scheduleAutoSave()
+        }
+    }
+
+    fun openRpfBrowser() {
+        if (activeRpf != null) {
+            _uiState.update { it.copy(isRpfBrowserOpen = true) }
+        }
+    }
+
+    fun closeRpfBrowser() {
+        _uiState.update { it.copy(isRpfBrowserOpen = false) }
     }
 
     fun setOnlyModified(enabled: Boolean) {
@@ -247,23 +299,50 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadTemplate(template: TimecycleTemplate) {
         viewModelScope.launch {
+            autoSaveJob?.cancel()
+            activeRpf = null
+            sourceUri = null
+            hasBackedUpCurrentUri = false
             loadBytesInternal(
                 bytes = template.xmlContent.toByteArray(Charsets.UTF_8),
                 filename = template.filename,
                 isTemplate = true,
                 templateId = template.id,
+                sourceNote = template.sourceNote,
                 initialSlot = _uiState.value.activeSlotIndex,
             )
+            _uiState.update {
+                it.copy(
+                    isRpfOpen = false,
+                    rpfArchiveName = "",
+                    rpfEntries = emptyList(),
+                    rpfActiveEntryIndex = -1,
+                    rpfActiveEntryPath = "",
+                    hasWritableSourceUri = false,
+                    autoSaveStatus = AutoSaveStatus.IDLE,
+                    hasAutoBackup = false,
+                )
+            }
             persistSession()
         }
     }
 
-    fun openXmlFromUri(uri: Uri) {
+    /**
+     * Opens either a standalone `.xml` file OR a GTA V `.rpf` (RPF7 OPEN) archive via SAF.
+     */
+    fun openDocumentFromUri(uri: Uri) {
         viewModelScope.launch {
+            autoSaveJob?.cancel()
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val cr = getApplication<Application>().contentResolver
+                    runCatching {
+                        cr.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
                     val name = cr.query(uri, null, null, null, null)?.use { c ->
                         if (c.moveToFirst()) {
                             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -272,36 +351,145 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                     } ?: "timecycle.xml"
                     val bytes = cr.openInputStream(uri)?.use { input ->
                         val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
+                        val buf = ByteArray(16384)
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
                             require(out.size() + n <= MAX_FILE_BYTES) {
-                                "Ukuran file melebihi batas 32 MB."
+                                "Ukuran file melebihi batas 96 MB."
                             }
                             out.write(buf, 0, n)
                         }
                         out.toByteArray()
-                    } ?: error("Tidak dapat membaca file dari URI.")
+                    } ?: error("Tidak dapat membaca file dari penyimpanan.")
                     name to bytes
                 }
             }
             result.onSuccess { (name, bytes) ->
+                val isRpf = name.endsWith(".rpf", ignoreCase = true) || looksLikeRpf7(bytes)
+                if (isRpf) {
+                    openRpfArchive(uri, name, bytes)
+                } else {
+                    activeRpf = null
+                    sourceUri = uri
+                    hasBackedUpCurrentUri = false
+                    val ok = loadBytesInternal(
+                        bytes = bytes,
+                        filename = name,
+                        isTemplate = false,
+                        templateId = "",
+                        sourceNote = "File XML SAF • Auto-Save langsung",
+                        initialSlot = 8,
+                    )
+                    if (ok) {
+                        _uiState.update {
+                            it.copy(
+                                isRpfOpen = false,
+                                rpfArchiveName = "",
+                                rpfEntries = emptyList(),
+                                rpfActiveEntryIndex = -1,
+                                rpfActiveEntryPath = "",
+                                hasWritableSourceUri = true,
+                                autoSaveStatus = if (it.autoSaveEnabled) AutoSaveStatus.IDLE else AutoSaveStatus.DISABLED,
+                                hasAutoBackup = false,
+                            )
+                        }
+                        persistSession()
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Gagal membuka file.",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun openRpfArchive(uri: Uri, archiveName: String, bytes: ByteArray) {
+        val parsed = withContext(Dispatchers.Default) {
+            runCatching { Rpf7Archive.parse(bytes) }
+        }
+        parsed.onSuccess { rpf ->
+            if (!rpf.isEditable) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Arsip '$archiveName' menggunakan enkripsi ${rpf.encryptionLabel}.\n\n" +
+                            "Untuk keamanan dan legalitas, Timecycle Lab hanya mengedit langsung arsip RPF7 terbuka (OPEN/NONE). " +
+                            "Silakan simpan ulang sebagai OPEN lewat OpenIV atau CodeWalker terlebih dahulu.",
+                    )
+                }
+                return
+            }
+            activeRpf = rpf
+            sourceUri = uri
+            hasBackedUpCurrentUri = false
+            val xmlCandidates = rpf.fileEntries.filter { it.isXmlLike && !it.isEncrypted }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    isRpfOpen = true,
+                    rpfArchiveName = archiveName,
+                    rpfEncryptionLabel = rpf.encryptionLabel,
+                    rpfEntries = rpf.fileEntries,
+                    hasWritableSourceUri = true,
+                    isRpfBrowserOpen = true,
+                    autoSaveStatus = if (it.autoSaveEnabled) AutoSaveStatus.IDLE else AutoSaveStatus.DISABLED,
+                    statusMessage = "RPF7 dibuka: $archiveName (${xmlCandidates.size} XML tersedia)",
+                )
+            }
+            // Automatically preview the first editable timecycle XML if found
+            val firstTimecycle = xmlCandidates.firstOrNull {
+                "timecycle" in it.name.lowercase() || it.name.lowercase().startsWith("w_")
+            } ?: xmlCandidates.firstOrNull()
+            if (firstTimecycle != null) {
+                selectRpfEntry(firstTimecycle, closeSheet = false)
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = err.message ?: "Gagal membaca arsip RPF7.",
+                )
+            }
+        }
+    }
+
+    fun selectRpfEntry(entry: Rpf7Archive.RpfFileItem, closeSheet: Boolean = true) {
+        val rpf = activeRpf ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val extracted = withContext(Dispatchers.Default) {
+                runCatching { rpf.readFileBytes(entry.entryIndex) }
+            }
+            extracted.onSuccess { xmlBytes ->
                 val ok = loadBytesInternal(
-                    bytes = bytes,
-                    filename = name,
+                    bytes = xmlBytes,
+                    filename = entry.name,
                     isTemplate = false,
                     templateId = "",
+                    sourceNote = "RPF: ${_uiState.value.rpfArchiveName} • ${entry.path}",
                     initialSlot = 8,
                 )
                 if (ok) {
+                    _uiState.update {
+                        it.copy(
+                            rpfActiveEntryIndex = entry.entryIndex,
+                            rpfActiveEntryPath = entry.path,
+                            isRpfBrowserOpen = if (closeSheet) false else it.isRpfBrowserOpen,
+                            statusMessage = "Mengedit di dalam RPF: ${entry.name}",
+                        )
+                    }
                     persistSession()
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = err.message ?: "Gagal membuka file XML.",
+                        errorMessage = err.message ?: "Gagal mengekstrak '${entry.name}' dari RPF.",
                     )
                 }
             }
@@ -313,6 +501,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
         filename: String,
         isTemplate: Boolean,
         templateId: String,
+        sourceNote: String,
         initialSlot: Int,
     ): Boolean {
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -330,6 +519,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                         filename = filename,
                         isTemplate = isTemplate,
                         activeTemplateId = templateId,
+                        activeSourceNote = sourceNote,
                         rootTagName = loaded.rootTagName,
                         groupNames = listOf(TimecycleUiState.ALL_GROUPS) + loaded.groupNames,
                         selectedGroup = TimecycleUiState.ALL_GROUPS,
@@ -340,7 +530,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                         compareOriginal = false,
                         activeSlotIndex = slot,
                         previewHour = hour,
-                        statusMessage = if (isTemplate) "Template dimuat: $filename" else "File dimuat: $filename (${loaded.totalParameterCount()} param)",
+                        statusMessage = if (isTemplate) "Preset dimuat: $filename" else "File dimuat: $filename (${loaded.totalParameterCount()} param)",
                     )
                 }
                 syncStateFromEngine()
@@ -350,7 +540,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = err.message ?: "XML tidak valid.",
+                        errorMessage = err.message ?: "File XML bukan format timecycle GTA V yang didukung.",
                     )
                 }
                 false
@@ -368,10 +558,12 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                 filename = current.filename,
                 isTemplate = current.isTemplate,
                 templateId = current.activeTemplateId,
+                sourceNote = current.activeSourceNote,
                 initialSlot = current.activeSlotIndex,
             )
             persistSession()
-            _uiState.update { it.copy(statusMessage = "Semua nilai dikembalikan ke file asli.") }
+            scheduleAutoSave()
+            _uiState.update { it.copy(statusMessage = "Semua nilai dikembalikan ke awal.") }
         }
     }
 
@@ -379,12 +571,14 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
         val cmd = engine?.undo() ?: return
         syncStateFromEngine(status = "Undo: ${cmd.label}")
         persistSessionAsync()
+        scheduleAutoSave()
     }
 
     fun redo() {
         val cmd = engine?.redo() ?: return
         syncStateFromEngine(status = "Redo: ${cmd.label}")
         persistSessionAsync()
+        scheduleAutoSave()
     }
 
     fun openColorPicker(group: RgbColorGroup) {
@@ -421,6 +615,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                 status = "Warna ${colorGroup.displayLabel} diperbarui (${slotIndices.size} slot)",
             )
             persistSessionAsync()
+            scheduleAutoSave()
         }
         if (closeAfter) {
             _uiState.update { it.copy(editingColorGroup = null) }
@@ -445,6 +640,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
             if (changed) {
                 syncStateFromEngine(status = "Parameter diperbarui")
                 persistSessionAsync()
+                scheduleAutoSave()
             }
             _uiState.update { it.copy(editingParameter = null) }
             null
@@ -453,9 +649,6 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /**
-     * Quick real-time scalar adjustment from the Studio tab (e.g. exposure, bloom, fog, saturation).
-     */
     fun updateScalarByKeyword(keyword: String, newValue: Float) {
         val e = engine ?: return
         val state = _uiState.value
@@ -468,12 +661,13 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
         val slot = state.activeSlotIndex.coerceIn(0, (param.slotCount - 1).coerceAtLeast(0))
         val tokens = param.tokens.toMutableList()
         if (tokens[slot] == ParameterItem.PLACEHOLDER) return
-        tokens[slot] = com.example.core.ColorMath.formatLikeToken(newValue.toDouble(), param.initialTokens[slot])
+        tokens[slot] = ColorMath.formatLikeToken(newValue.toDouble(), param.initialTokens[slot])
         runCatching {
             val changed = e.editParameterRaw(param.id, tokens.joinToString(" "), "Sesuaikan ${param.tagName}")
             if (changed) {
                 syncStateFromEngine()
                 persistSessionAsync()
+                scheduleAutoSave()
             }
         }
     }
@@ -525,6 +719,7 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
         val e = engine ?: return
         val state = _uiState.value
         val targets = when (scope) {
+            BatchTargetScope.ALL -> state.parameters.map { it.id }.toSet()
             BatchTargetScope.SELECTED -> state.selectedParamIds
             BatchTargetScope.FILTERED -> state.filteredParameters.map { it.id }.toSet()
             BatchTargetScope.ACTIVE_GROUP -> {
@@ -556,17 +751,187 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                 else "Tidak ada nilai yang berubah.",
             )
             persistSessionAsync()
+            scheduleAutoSave()
         }
     }
 
-    fun prepareExport(backupOriginal: Boolean) {
+    /**
+     * One-tap studio batch macros for common GTA V look-dev adjustments.
+     */
+    fun executeBatchMacro(macroId: String) {
         val e = engine ?: return
+        val state = _uiState.value
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.Default) {
-                if (backupOriginal) e.originalBytes else e.exportBytes()
+            val count = withContext(Dispatchers.Default) {
+                when (macroId) {
+                    "brighter_day" -> {
+                        val ids = state.parameters.filter {
+                            "sun" in it.tagName.lowercase() || "light" in it.tagName.lowercase() ||
+                                "sky_zenith" in it.tagName.lowercase()
+                        }.map { it.id }
+                        e.applyBatchOperation(ids, GtaTimeSlots.DAY_INDICES, BatchOpType.MULTIPLY, 1.15)
+                    }
+                    "less_fog" -> {
+                        val ids = state.parameters.filter { "fog_density" in it.tagName.lowercase() }.map { it.id }
+                        e.applyBatchOperation(ids, GtaTimeSlots.ALL_INDICES, BatchOpType.MULTIPLY, 0.72)
+                    }
+                    "warm_sunset" -> {
+                        val ids = state.parameters.filter {
+                            "sky_" in it.tagName.lowercase() || "cloud_" in it.tagName.lowercase() ||
+                                "fog_col" in it.tagName.lowercase()
+                        }.map { it.id }
+                        e.applyBatchOperation(
+                            ids, GtaTimeSlots.SUNSET_INDICES, BatchOpType.RGB_TINT,
+                            tintRgb = Triple(1.18f, 0.96f, 0.78f),
+                        )
+                    }
+                    "cool_night" -> {
+                        val ids = state.parameters.filter {
+                            "sky_" in it.tagName.lowercase() || "fog_col" in it.tagName.lowercase()
+                        }.map { it.id }
+                        e.applyBatchOperation(
+                            ids, GtaTimeSlots.NIGHT_INDICES, BatchOpType.RGB_TINT,
+                            tintRgb = Triple(0.86f, 0.98f, 1.24f),
+                        )
+                    }
+                    "boost_bloom" -> {
+                        val ids = state.parameters.filter {
+                            "bloom" in it.tagName.lowercase() || "sun_hdr" in it.tagName.lowercase()
+                        }.map { it.id }
+                        e.applyBatchOperation(ids, GtaTimeSlots.ALL_INDICES, BatchOpType.MULTIPLY, 1.32)
+                    }
+                    "reset_all" -> {
+                        e.applyBatchOperation(state.parameters.map { it.id }, GtaTimeSlots.ALL_INDICES, BatchOpType.RESET)
+                    }
+                    else -> 0
+                }
             }
-            val base = _uiState.value.filename
-            val suggested = if (backupOriginal) "original_$base" else "edited_$base"
+            _uiState.update { it.copy(isBatchSheetOpen = false) }
+            syncStateFromEngine(
+                status = if (count > 0) "Macro batch diterapkan ($count parameter diubah)" else "Tidak ada parameter cocok.",
+            )
+            persistSessionAsync()
+            scheduleAutoSave()
+        }
+    }
+
+    /**
+     * Manually saves right now directly to the original SAF XML/RPF URI.
+     */
+    fun saveDirectNow() {
+        autoSaveJob?.cancel()
+        viewModelScope.launch {
+            performDirectSaveToSourceUri(showToast = true)
+        }
+    }
+
+    private fun scheduleAutoSave() {
+        val state = _uiState.value
+        if (!state.autoSaveEnabled || sourceUri == null) {
+            if (!state.autoSaveEnabled) {
+                _uiState.update { it.copy(autoSaveStatus = AutoSaveStatus.DISABLED) }
+            }
+            return
+        }
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            _uiState.update { it.copy(autoSaveStatus = AutoSaveStatus.SAVING) }
+            delay(650L)
+            performDirectSaveToSourceUri(showToast = false)
+        }
+    }
+
+    private suspend fun performDirectSaveToSourceUri(showToast: Boolean) {
+        val uri = sourceUri ?: return
+        val e = engine ?: return
+        val rpf = activeRpf
+        val entryIdx = _uiState.value.rpfActiveEntryIndex
+
+        _uiState.update { it.copy(autoSaveStatus = AutoSaveStatus.SAVING) }
+
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                val xmlBytes = e.exportBytes()
+                val cr = getApplication<Application>().contentResolver
+
+                // Safety backup of original untouched source bytes on first overwrite
+                if (!hasBackedUpCurrentUri) {
+                    val backupBytes = rpf?.sourceBytes ?: e.originalBytes
+                    val backupName = if (rpf != null) "backup_${_uiState.value.rpfArchiveName}" else "backup_${_uiState.value.filename}"
+                    File(backupDir, backupName).writeBytes(backupBytes)
+                    hasBackedUpCurrentUri = true
+                }
+
+                val outBytes: ByteArray
+                if (rpf != null && entryIdx >= 0) {
+                    val rebuilt = rpf.replaceFileAndRebuild(entryIdx, xmlBytes)
+                    activeRpf = Rpf7Archive.parse(rebuilt)
+                    outBytes = rebuilt
+                } else {
+                    outBytes = xmlBytes
+                }
+
+                val stream = runCatching { cr.openOutputStream(uri, "rwt") }.getOrNull()
+                    ?: cr.openOutputStream(uri, "wt")
+                    ?: error("File tidak mengizinkan penulisan langsung (read-only). Gunakan tombol Ekspor.")
+                stream.use { it.write(outBytes) }
+                outBytes.size
+            }
+        }
+
+        res.onSuccess { byteSize ->
+            val timeLabel = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(java.util.Date())
+            _uiState.update {
+                it.copy(
+                    autoSaveStatus = AutoSaveStatus.SAVED,
+                    lastSavedTimeLabel = timeLabel,
+                    hasAutoBackup = hasBackedUpCurrentUri,
+                    rpfEntries = activeRpf?.fileEntries ?: it.rpfEntries,
+                    statusMessage = if (showToast) {
+                        if (rpf != null) "RPF disimpan langsung (${byteSize / 1024} KB)"
+                        else "XML disimpan langsung (${byteSize / 1024} KB)"
+                    } else it.statusMessage,
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    autoSaveStatus = AutoSaveStatus.ERROR,
+                    errorMessage = if (showToast) err.message ?: "Gagal menyimpan langsung." else it.errorMessage,
+                )
+            }
+        }
+    }
+
+    /**
+     * Prepares export bytes:
+     * - `exportRpf = true`: exports rebuilt full `.rpf` archive via CreateDocument
+     * - `backupOriginal = true`: exports untouched original `.rpf` or `.xml`
+     * - otherwise: exports edited `.xml`
+     */
+    fun prepareExport(backupOriginal: Boolean, exportRpf: Boolean = false) {
+        val e = engine ?: return
+        val rpf = activeRpf
+        val entryIdx = _uiState.value.rpfActiveEntryIndex
+        viewModelScope.launch {
+            val (bytes, suggested) = withContext(Dispatchers.Default) {
+                when {
+                    exportRpf && rpf != null && entryIdx >= 0 -> {
+                        val rebuilt = rpf.replaceFileAndRebuild(entryIdx, e.exportBytes())
+                        rebuilt to "edited_${_uiState.value.rpfArchiveName}"
+                    }
+                    backupOriginal && rpf != null -> {
+                        rpf.sourceBytes to "original_${_uiState.value.rpfArchiveName}"
+                    }
+                    backupOriginal -> {
+                        e.originalBytes to "original_${_uiState.value.filename}"
+                    }
+                    else -> {
+                        e.exportBytes() to "edited_${_uiState.value.filename}"
+                    }
+                }
+            }
             _uiState.update {
                 it.copy(
                     pendingExportBytes = bytes,
@@ -591,14 +956,14 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update {
                     it.copy(
                         pendingExportBytes = null,
-                        statusMessage = "XML berhasil disimpan (${bytes.size / 1024} KB)",
+                        statusMessage = "File berhasil diekspor (${bytes.size / 1024} KB)",
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         pendingExportBytes = null,
-                        errorMessage = err.message ?: "Gagal menyimpan file XML.",
+                        errorMessage = err.message ?: "Gagal menyimpan file.",
                     )
                 }
             }
@@ -657,9 +1022,17 @@ class TimecycleViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         super.onCleared()
         cycleJob?.cancel()
+        autoSaveJob?.cancel()
     }
 
     companion object {
-        private const val MAX_FILE_BYTES = 32 * 1024 * 1024
+        private const val MAX_FILE_BYTES = 96 * 1024 * 1024
+
+        private fun looksLikeRpf7(bytes: ByteArray): Boolean {
+            if (bytes.size < 4) return false
+            val bb = java.nio.ByteBuffer.wrap(bytes, 0, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val magic = bb.getInt(0)
+            return magic == Rpf7Archive.MAGIC_RPF7_STD || magic == Rpf7Archive.MAGIC_RPF7_ALT
+        }
     }
 }

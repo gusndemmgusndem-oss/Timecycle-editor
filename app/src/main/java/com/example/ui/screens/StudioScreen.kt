@@ -81,7 +81,7 @@ fun StudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Template Cuaca Bawaan",
+                        text = "Preset Komunitas (NVE, QuantV, Chromatic…)",
                         style = MaterialTheme.typography.titleSmall,
                         color = TextSecondary,
                     )
@@ -137,6 +137,13 @@ fun StudioScreen(
                             }
                         }
                     }
+                }
+                if (state.activeSourceNote.isNotBlank()) {
+                    Text(
+                        text = state.activeSourceNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PacificCyan,
+                    )
                 }
             }
         }

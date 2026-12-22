@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.Button
@@ -38,6 +37,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -70,6 +70,7 @@ import com.example.ui.theme.TextSecondary
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BatchEditSheet(
+    totalCount: Int,
     selectedCount: Int,
     filteredCount: Int,
     activeGroupLabel: String,
@@ -81,11 +82,18 @@ fun BatchEditSheet(
         numericArg: Double,
         tintRgb: Triple<Float, Float, Float>,
     ) -> Unit,
+    onExecuteMacro: (macroId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var scope by remember {
-        mutableStateOf(if (selectedCount > 0) BatchTargetScope.SELECTED else BatchTargetScope.FILTERED)
+        mutableStateOf(
+            when {
+                selectedCount > 0 -> BatchTargetScope.SELECTED
+                filteredCount > 0 && filteredCount < totalCount -> BatchTargetScope.FILTERED
+                else -> BatchTargetScope.ALL
+            },
+        )
     }
     var opType by remember { mutableStateOf(BatchOpType.MULTIPLY) }
     var numericInput by remember { mutableStateOf("1.10") }
@@ -96,6 +104,7 @@ fun BatchEditSheet(
     var inputError by remember { mutableStateOf<String?>(null) }
 
     val targetCount = when (scope) {
+        BatchTargetScope.ALL -> totalCount
         BatchTargetScope.SELECTED -> selectedCount
         BatchTargetScope.FILTERED -> filteredCount
         BatchTargetScope.ACTIVE_GROUP -> filteredCount
@@ -137,7 +146,7 @@ fun BatchEditSheet(
                         )
                     }
                     Column {
-                        Text("Batch Editing", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                        Text("Batch Editing & Macro", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                         Text(
                             text = "Semua perubahan dapat di-Undo 1× ketuk",
                             style = MaterialTheme.typography.bodySmall,
@@ -150,14 +159,69 @@ fun BatchEditSheet(
                 }
             }
 
+            // One-Tap Quick Batch Macros
+            Surface(
+                color = GunmetalCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, PacificCyan.copy(alpha = 0.35f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = PacificCyan, modifier = Modifier.size(16.dp))
+                        Text("Macro Cepat 1-Ketuk", style = MaterialTheme.typography.labelLarge, color = PacificCyan)
+                    }
+                    val macros = listOf(
+                        "brighter_day" to "+15% Terang Siang",
+                        "less_fog" to "-28% Kabut",
+                        "warm_sunset" to "Hangatkan Senja",
+                        "cool_night" to "Malam Sejuk",
+                        "boost_bloom" to "Boost Bloom",
+                        "reset_all" to "Reset Semua",
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        macros.forEach { (id, label) ->
+                            Surface(
+                                color = ElevatedControl,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onExecuteMacro(id) }
+                                    .testTag("batch_macro_$id"),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (id == "reset_all") Color(0xFFFF6B6B) else SunsetAmber,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Target Scope
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Target Parameter", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     BatchTargetScope.entries.forEach { item ->
                         val countLabel = when (item) {
+                            BatchTargetScope.ALL -> "Semua ($totalCount)"
                             BatchTargetScope.SELECTED -> "Terpilih ($selectedCount)"
-                            BatchTargetScope.FILTERED -> "Hasil Filter ($filteredCount)"
+                            BatchTargetScope.FILTERED -> "Filter ($filteredCount)"
                             BatchTargetScope.ACTIVE_GROUP -> activeGroupLabel
                         }
                         FilterChip(
@@ -177,7 +241,7 @@ fun BatchEditSheet(
 
             // Operation Type
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Operasi Massal", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                Text("Operasi Massal Kustom", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -237,7 +301,6 @@ fun BatchEditSheet(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
                         modifier = Modifier.fillMaxWidth().testTag("batch_numeric_input"),
                     )
-                    // Quick numeric presets
                     val presets = when (opType) {
                         BatchOpType.MULTIPLY -> listOf("0.80", "0.90", "1.10", "1.25", "1.50")
                         BatchOpType.OFFSET -> listOf("-0.10", "-0.05", "+0.05", "+0.10", "+0.20")
@@ -392,7 +455,7 @@ fun BatchEditSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = SunsetAmber, contentColor = ObsidianBg),
                     modifier = Modifier.weight(1.6f).testTag("batch_apply_button"),
                 ) {
-                    Text("Terapkan Batch")
+                    Text("Terapkan ($targetCount)")
                 }
             }
         }

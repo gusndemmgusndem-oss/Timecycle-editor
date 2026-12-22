@@ -234,15 +234,25 @@ enum class BatchOpType(val label: String, val hint: String) {
 }
 
 enum class BatchTargetScope(val label: String) {
+    ALL("Semua Param"),
     SELECTED("Terpilih"),
     FILTERED("Hasil Filter"),
     ACTIVE_GROUP("Grup Aktif"),
+}
+
+enum class AutoSaveStatus(val label: String) {
+    IDLE("Auto-Save Siap"),
+    SAVING("Menyimpan…"),
+    SAVED("Tersimpan"),
+    DISABLED("Auto-Save Mati"),
+    ERROR("Gagal Simpan"),
 }
 
 data class TimecycleTemplate(
     val id: String,
     val title: String,
     val subtitle: String,
+    val sourceNote: String,
     val filename: String,
     val accentHex: Long,
     val xmlContent: String,
