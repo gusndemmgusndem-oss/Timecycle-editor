@@ -5,7 +5,7 @@ Proyek ini sudah dilengkapi workflow **GitHub Actions** siap pakai untuk build o
 ## 1. Struktur Workflow
 - `.github/workflows/android-ci.yml`
   - Berjalan otomatis setiap `push` / `pull_request` ke branch `main` atau `master` (dan bisa dijalankan manual lewat tab **Actions**).
-  - Mengonfigurasi **JDK 21 (Temurin)**, **Android SDK (API 37)**, dan cache Gradle.
+  - Menggunakan **Android SDK bawaan runner** (`$ANDROID_HOME`) dengan penerimaan lisensi otomatis (tanpa `setup-android@v3` yang rawan error di `cmdline-tools/16.0`), **JDK 21 (Temurin)**, dan cache Gradle.
   - Menjalankan `./gradlew :app:testDebugUnitTest` dan `./gradlew :app:assembleDebug`.
   - Mengunggah artefak **APK Debug** (`timecycle-lab-debug-apk`) dan laporan test.
 - `.github/workflows/android-release.yml`
